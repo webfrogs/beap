@@ -103,6 +103,14 @@ struct {
   __uint(max_entries, 64);
 } map_proxy_comms SEC(".maps");
 
+// Set when the redirect hooks are attached directly to the target subtree.
+struct {
+  __uint(type, BPF_MAP_TYPE_ARRAY);
+  __type(key, __u32);
+  __type(value, __u8);
+  __uint(max_entries, 1);
+} map_proxy_cgroup_mode SEC(".maps");
+
 // connect4 阶段先用 socket cookie 暂存原始目标地址。
 struct {
   __uint(type, BPF_MAP_TYPE_HASH);
@@ -131,6 +139,12 @@ static __always_inline bool is_proxy_process(void) {
 }
 
 static __always_inline bool is_allowed_process(void) {
+  __u32 key = 0;
+  __u8 *cgroup_mode = bpf_map_lookup_elem(&map_proxy_cgroup_mode, &key);
+  if (cgroup_mode && *cgroup_mode) {
+    return true;
+  }
+
   struct process_comm comm = {};
   if (bpf_get_current_comm(&comm.name, sizeof(comm.name)) != 0) {
     return false;

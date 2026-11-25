@@ -5,11 +5,15 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 )
 
 var Data *ConfigData
+
+const CgroupRoot = "/sys/fs/cgroup"
 
 type ConfigData struct {
 	TproxyPort   uint16
@@ -17,6 +21,7 @@ type ConfigData struct {
 	DNSAddr      netip.AddrPort
 	DNSLog       bool
 	ProgramNames []string
+	CgroupPath   string
 }
 
 func init() {
@@ -39,6 +44,7 @@ func parseConfigFile() {
 		Socks5Addr:   parsedCmdParam.socks5Addr,
 		DNSLog:       parsedCmdParam.dnsLog,
 		ProgramNames: parsedCmdParam.programNames.values,
+		CgroupPath:   parsedCmdParam.cgroupPath,
 	}
 }
 
@@ -62,8 +68,17 @@ func validateConfigData(data *ConfigData) error {
 	if err := validateSocks5Addr(data.Socks5Addr); err != nil {
 		return err
 	}
-	if len(data.ProgramNames) == 0 {
-		return fmt.Errorf("at least one proxy process name is required")
+	if data.CgroupPath != "" {
+		if len(data.ProgramNames) != 0 {
+			return fmt.Errorf("--cgroup and --program are mutually exclusive")
+		}
+		path, err := resolveCgroupPath(data.CgroupPath)
+		if err != nil {
+			return err
+		}
+		data.CgroupPath = path
+	} else if len(data.ProgramNames) == 0 {
+		return fmt.Errorf("specify --cgroup or at least one --program")
 	}
 	for _, name := range data.ProgramNames {
 		if name == "" {
@@ -74,6 +89,23 @@ func validateConfigData(data *ConfigData) error {
 		}
 	}
 	return nil
+}
+
+func resolveCgroupPath(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("--cgroup requires an absolute path")
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve cgroup %q: %w", path, err)
+	}
+	if !strings.HasPrefix(resolved, CgroupRoot+string(filepath.Separator)) {
+		return "", fmt.Errorf("--cgroup must target a subtree under %s", CgroupRoot)
+	}
+	if _, err := os.Stat(filepath.Join(resolved, "cgroup.controllers")); err != nil {
+		return "", fmt.Errorf("check cgroup v2 directory %q: %w", resolved, err)
+	}
+	return resolved, nil
 }
 
 func validateSocks5Addr(addr string) error {

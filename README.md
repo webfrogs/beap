@@ -8,7 +8,7 @@ connections to a SOCKS5 proxy with cgroup eBPF and a small Go relay.
 
 The current implementation:
 
-- loads cgroup eBPF programs on the root cgroup
+- loads cgroup eBPF programs for the selected workload
 - selects processes by Linux task command name
 - redirects matching IPv4 TCP `connect(2)` calls to a local transparent proxy
   listener
@@ -29,8 +29,8 @@ transparent proxy port: 2089
 SOCKS5 proxy:           127.0.0.1:1091
 ```
 
-At least one proxied process name must be provided with `--program`. Process
-names are matched against `task comm`, which is limited to 15 bytes.
+Select traffic with either one or more `--program` flags or a single `--cgroup`
+path. Program names are matched against `task comm`, which is limited to 15 bytes.
 
 ## Requirements
 
@@ -106,12 +106,55 @@ docker rm -f beap 2>/dev/null || true; docker run --pull=always -d \
 
 With `--network host`, `127.0.0.1:1091` refers to a SOCKS5 proxy listening on
 the host. Change `--socks5-addr` if your proxy listens on another address.
-Use `--program` once for each command name to proxy. At least one `--program`
-flag is required.
+In command-name mode, use `--program` once for each command name to proxy.
 
-Then start a process whose command name is listed in `ProgramNames` in
-`config/config.go`. New IPv4 TCP connections from that process will be routed
-through the configured SOCKS5 proxy.
+Then start a process whose command name matches `--program`. New IPv4 TCP
+connections from that process will be routed through the configured SOCKS5 proxy.
+
+### Proxy a process and its children
+
+Create a dedicated cgroup v2 subtree on the Linux host and start beap:
+
+```sh
+sudo mkdir -p /sys/fs/cgroup/beap-target
+sudo beap --cgroup /sys/fs/cgroup/beap-target --socks5-addr 127.0.0.1:1091
+```
+
+`--cgroup` takes the absolute path to an existing subtree under
+`/sys/fs/cgroup` and is mutually exclusive with `--program`.
+
+For Docker, use an image built from source with `--cgroup` support. Run this
+instead of the native beap command:
+
+```sh
+docker build -t beap:local .
+docker run -d --name beap \
+  --privileged --network host --pid host --cgroupns host \
+  -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+  beap:local --cgroup /sys/fs/cgroup/beap-target --socks5-addr 127.0.0.1:1091
+```
+
+Once beap is listening, launch the application as your regular user. The shell
+uses `sudo` to move itself into the cgroup before executing the application:
+
+```sh
+sh -c '
+  printf "%s\n" "$$" | sudo tee /sys/fs/cgroup/beap-target/cgroup.procs >/dev/null || exit 1
+  exec agy "$@"
+' agy
+```
+
+Append application arguments after the final `agy`. Check the process membership
+with `cat /proc/<PID>/cgroup`. New children inherit the cgroup, including when
+they execute a different binary. Moving a running process leaves its existing
+children in their current groups. Keep beap and the upstream SOCKS5 service
+outside the target subtree.
+
+If the workload also runs in Docker, set `--cgroup-parent` on the workload
+container and point beap at that parent cgroup. For Docker's systemd cgroup
+driver, use an active dedicated slice such as `beaptarget.slice`, and point
+beap at `/sys/fs/cgroup/beaptarget.slice`. Use `--network host` on that workload
+container so it shares the relay's loopback interface.
 
 ### Optional UDP DNS Redirection
 
@@ -121,7 +164,7 @@ Use `--dns-addr IPv4:port` to specify a UDP DNS service:
 sudo beap --program agy --socks5-addr 127.0.0.1:1091 --dns-addr 127.0.0.1:1053
 ```
 
-When enabled, IPv4 UDP/53 requests from processes matching `--program`, including
+When enabled, IPv4 UDP/53 requests from selected processes, including
 requests to loopback addresses, are redirected to the specified service. Reply
 source addresses and `getpeername()` results are restored for the application.
 UDP `connect()` and `sendto()` / `sendmsg()` are supported; the proxy process is
@@ -161,8 +204,8 @@ to the configured service pass through; do not mix those with redirected request
 on the same socket, since address hooks cannot distinguish their replies.
 
 If an application delegates resolution to a separate resolver process over IPC,
-`--program` must match the process that actually sends UDP requests. IPv6 DNS, DoH
-and DoT are not handled.
+the configured selection must cover the resolver process that sends UDP
+requests. IPv6 DNS, DoH and DoT are not handled.
 
 ### Example: Antigravity CLI
 
@@ -204,6 +247,7 @@ Available flags:
 -socks5-addr 192.168.110.32:1091
                                SOCKS5 proxy address
 -program agy                  process name to proxy; repeat for multiple programs
+-cgroup /sys/fs/cgroup/beap-target  proxy a cgroup v2 subtree; mutually exclusive with -program
 -dns-addr 127.0.0.1:1053       optional IPv4 UDP DNS redirect address; disabled by default
 -dns-log                      log UDP DNS queries and responses; disabled by default, requires -dns-addr
 -f                            reserved for a future configuration file
@@ -213,9 +257,9 @@ Available flags:
 ## How It Works
 
 1. `beap` loads the embedded `hook/kern/tproxy.o` eBPF object.
-2. It writes the transparent proxy port, its own process ID, and allowed
-   process names into eBPF maps.
-3. It attaches eBPF programs to `/sys/fs/cgroup`.
+2. It writes the transparent proxy port, its own process ID, and selector configuration into eBPF maps.
+3. It attaches traffic hooks to the root or selected cgroup. The relay's
+   `getsockopt` hook is attached to the root cgroup in both modes.
 4. For matching IPv4 TCP connections, eBPF stores the original destination and
    rewrites the connect target to `127.0.0.1:<tproxy-port>`.
 5. The Go relay accepts the local connection, asks `SO_ORIGINAL_DST` for the
@@ -229,7 +273,6 @@ Available flags:
 - Optional DNS redirection supports IPv4 UDP/53 only; TCP DNS traffic continues
   through the existing TCP proxy path.
 - SOCKS5 username/password authentication is not implemented.
-- Process selection is based on command name, not PID or cgroup membership.
 - Existing connections are not affected; only new `connect(2)` calls can be
   redirected.
 

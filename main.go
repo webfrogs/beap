@@ -42,7 +42,13 @@ func run() error {
 
 	log.Printf("tproxy port: %d", config.Data.TproxyPort)
 	log.Println("socks5 server: " + config.Data.Socks5Addr)
-	log.Println("proxy programs: " + strings.Join(config.Data.ProgramNames, ","))
+	targetCgroup := config.CgroupRoot
+	if config.Data.CgroupPath != "" {
+		targetCgroup = config.Data.CgroupPath
+		log.Printf("proxy cgroup: %s", targetCgroup)
+	} else {
+		log.Println("proxy programs: " + strings.Join(config.Data.ProgramNames, ","))
+	}
 
 	if err := rlimit.RemoveMemlock(); err != nil {
 		return fmt.Errorf("remove memlock limit: %w", err)
@@ -94,17 +100,25 @@ func run() error {
 	if err := writeTproxyPort(coll, tproxyPort); err != nil {
 		return err
 	}
-	if err := writeProxyComms(coll, config.Data.ProgramNames); err != nil {
+	if config.Data.CgroupPath != "" {
+		mode := coll.Maps["map_proxy_cgroup_mode"]
+		if mode == nil {
+			return fmt.Errorf("missing eBPF map map_proxy_cgroup_mode")
+		}
+		if err := mode.Update(uint32(0), uint8(1), ebpf.UpdateAny); err != nil {
+			return fmt.Errorf("enable cgroup selection: %w", err)
+		}
+	} else if err := writeProxyComms(coll, config.Data.ProgramNames); err != nil {
 		return err
 	}
 
-	links, err := attachTproxyPrograms(coll, "/sys/fs/cgroup")
+	links, err := attachTproxyPrograms(coll, targetCgroup)
 	if err != nil {
 		return err
 	}
 	defer closeLinks(links)
 
-	log.Printf("tproxy eBPF loaded and attached to root cgroup")
+	log.Printf("tproxy eBPF attached for %s", targetCgroup)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -151,8 +165,8 @@ func checkRuntimeRequirements() (uint16, error) {
 	if os.Geteuid() != 0 {
 		return 0, fmt.Errorf("root privileges are required to load eBPF programs and enable transparent proxy sockets")
 	}
-	if _, err := os.Stat("/sys/fs/cgroup/cgroup.controllers"); err != nil {
-		return 0, fmt.Errorf("cgroup v2 is required at /sys/fs/cgroup: %w", err)
+	if _, err := os.Stat(config.CgroupRoot + "/cgroup.controllers"); err != nil {
+		return 0, fmt.Errorf("cgroup v2 is required at %s: %w", config.CgroupRoot, err)
 	}
 
 	if err := checkSocks5Proxy(config.Data.Socks5Addr); err != nil {
@@ -269,9 +283,9 @@ func attachTproxyPrograms(coll *ebpf.Collection, cgroupPath string) ([]link.Link
 		name   string
 		attach ebpf.AttachType
 	}{
-		{name: "cg_connect4", attach: ebpf.AttachCGroupInet4Connect},
-		{name: "record_established", attach: ebpf.AttachCGroupSockOps},
 		{name: "cg_getsockopt", attach: ebpf.AttachCGroupGetsockopt},
+		{name: "record_established", attach: ebpf.AttachCGroupSockOps},
+		{name: "cg_connect4", attach: ebpf.AttachCGroupInet4Connect},
 	}
 
 	if config.Data.DNSAddr.IsValid() {
@@ -302,14 +316,19 @@ func attachTproxyPrograms(coll *ebpf.Collection, cgroupPath string) ([]link.Link
 			return nil, fmt.Errorf("missing eBPF program %s", program.name)
 		}
 
+		path := cgroupPath
+		// The relay reads SO_ORIGINAL_DST on sockets outside the target subtree.
+		if program.name == "cg_getsockopt" {
+			path = config.CgroupRoot
+		}
 		l, err := link.AttachCgroup(link.CgroupOptions{
-			Path:    cgroupPath,
+			Path:    path,
 			Attach:  program.attach,
 			Program: prog,
 		})
 		if err != nil {
 			closeLinks(links)
-			return nil, fmt.Errorf("attach %s to %s: %w", program.name, cgroupPath, err)
+			return nil, fmt.Errorf("attach %s to %s: %w", program.name, path, err)
 		}
 		links = append(links, l)
 	}

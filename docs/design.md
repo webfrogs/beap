@@ -35,7 +35,7 @@ SOCKS5 proxy
 
 ## Process Selection
 
-Process selection is based on `task comm`, the Linux task command name returned
+With `--program`, process selection uses `task comm`, the Linux task command name returned
 by `bpf_get_current_comm()`. User space writes the configured names into the
 `map_proxy_comms` eBPF map before attaching the programs.
 
@@ -43,6 +43,11 @@ The name list comes from `-program`, which must be provided at least once. Pass
 `-program` multiple times to proxy multiple programs, for example
 `-program agy -program curl`. Each name must fit in `TASK_COMM_LEN`, so the
 maximum accepted process name length is 15 bytes.
+
+With `--cgroup`, beap attaches the client-side hooks to the selected cgroup v2
+subtree and enables `map_proxy_cgroup_mode` to bypass the name lookup there.
+Launch workloads in the subtree before they open sockets. Newly forked children
+inherit membership. The two selection modes are mutually exclusive.
 
 The proxy process itself is excluded by TGID. On startup, user space writes its
 own PID into `map_proxy_tgid`; the eBPF programs use that value to avoid
@@ -55,14 +60,18 @@ changed.
 
 The embedded object `hook/kern/tproxy.o` is built from
 `hook/kern/tproxy.c`. `main.go` loads it with `cilium/ebpf` and attaches three
-programs to `/sys/fs/cgroup`:
+TCP programs:
 
 - `cg_connect4` as `BPF_CGROUP_INET4_CONNECT`
 - `record_established` as `BPF_CGROUP_SOCK_OPS`
 - `cg_getsockopt` as `BPF_CGROUP_GETSOCKOPT`
 
+The connect, sockops, and optional DNS hooks attach to the selected subtree in
+cgroup mode, or to `/sys/fs/cgroup` in command-name mode. The getsockopt hook
+attaches to the root in both modes so it covers the relay's accepted sockets.
+
 `cg_connect4` handles IPv4 TCP connects. It skips non-TCP sockets, the proxy
-process, unconfigured process names, and connects already targeting
+process, tasks outside the configured selection, and connects already targeting
 `127.0.0.1`. For matched connects, it stores the original IPv4 address and port
 in `map_socks` keyed by socket cookie, then rewrites the target to
 `127.0.0.1:<tproxy-port>`.
@@ -133,9 +142,9 @@ the current implementation.
 
 ## Design Tradeoffs
 
-Selecting by task command name is simple and works with a single root-cgroup
-attachment, but it depends on the 15-byte `task comm` value and does not give
-the same isolation boundary as a dedicated cgroup.
+Command-name selection uses the 15-byte `task comm` value system-wide.
+Cgroup selection requires placing the workload in a dedicated subtree and also
+covers descendants that run under different names.
 
 Rewriting `connect4` to `127.0.0.1:<tproxy-port>` avoids policy routing and
 iptables setup. The tradeoff is that the program needs extra eBPF state to
@@ -148,11 +157,9 @@ and kernel BTF.
 
 ## Limitations
 
-- IPv4 TCP only; UDP and IPv6 connect redirection are not implemented.
+- General proxying supports IPv4 TCP. Optional DNS redirection supports IPv4 UDP/53.
 - SOCKS5 supports no-auth only; username/password authentication is not
   implemented.
-- Process selection is based on task command name, not PID or cgroup
-  membership.
 - Task command names are limited to 15 bytes.
 - Configuration file parsing is not implemented.
 - Root or equivalent capabilities are required.

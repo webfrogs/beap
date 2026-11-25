@@ -13,6 +13,7 @@ type cmdParam struct {
 	socks5Addr   string
 	dnsAddr      string
 	dnsLog       bool
+	cgroupPath   string
 	programNames programNamesFlag
 }
 
@@ -26,6 +27,7 @@ func parseCmdFlag() {
 	flag.StringVar(&parsedCmdParam.dnsAddr, "dns-addr", "", "optional UDP DNS redirect address (IPv4:port)")
 	flag.BoolVar(&parsedCmdParam.dnsLog, "dns-log", false, "log redirected UDP DNS queries and responses; requires --dns-addr")
 	flag.Var(&parsedCmdParam.programNames, "program", "program name to proxy; repeat to proxy multiple programs")
+	flag.StringVar(&parsedCmdParam.cgroupPath, "cgroup", "", "absolute path to a target cgroup v2 subtree; replaces --program")
 
 	flag.Parse()
 }

@@ -6,7 +6,7 @@
 
 当前实现能力：
 
-- 在根 cgroup 上加载 cgroup eBPF 程序
+- 为选定的进程加载 cgroup eBPF 程序
 - 按 Linux 任务命令名选择需要代理的进程
 - 将匹配进程的 IPv4 TCP `connect(2)` 调用重定向到本地透明代理监听端口
 - 在 eBPF map 中记录原始目标地址
@@ -24,7 +24,7 @@
 SOCKS5 代理:       127.0.0.1:1091
 ```
 
-必须通过 `--program` 提供至少一个被代理进程名。进程名会和 `task comm`
+可以用一个或多个 `--program` 按名称选择进程，也可以用 `--cgroup` 选择一个 cgroup v2 子树。进程名会和 `task comm`
 匹配，而 `task comm` 最多只有 15 字节。
 
 ## 要求
@@ -98,10 +98,48 @@ docker rm -f beap 2>/dev/null || true; docker run --pull=always -d \
 
 使用 `--network host` 时，`127.0.0.1:1091` 指的是 host 上监听的 SOCKS5
 代理。如果你的代理监听在其他地址，请修改 `--socks5-addr`。
-每个需要代理的命令名传入一次 `--program`。必须至少传入一个
-`--program`。
+按名称选择时，每个需要代理的命令名传入一次 `--program`。
 
-然后启动一个命令名包含在 `config/config.go` 的 `ProgramNames` 中的进程。该进程新建的 IPv4 TCP 连接会通过配置的 SOCKS5 代理转发。
+然后启动命令名与 `--program` 匹配的进程。该进程新建的 IPv4 TCP 连接会通过配置的 SOCKS5 代理转发。
+
+### 代理应用及其子进程
+
+在 Linux 宿主机上创建专用 cgroup v2 子树，然后启动 beap：
+
+```sh
+sudo mkdir -p /sys/fs/cgroup/beap-target
+sudo beap --cgroup /sys/fs/cgroup/beap-target --socks5-addr 127.0.0.1:1091
+```
+
+`--cgroup` 接受 `/sys/fs/cgroup` 下已存在的子树的绝对路径，与 `--program` 互斥。
+
+如果用 Docker 运行 beap，可用支持 `--cgroup` 的源码构建镜像，并用下面的命令启动：
+
+```sh
+docker build -t beap:local .
+docker run -d --name beap \
+  --privileged --network host --pid host --cgroupns host \
+  -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+  beap:local --cgroup /sys/fs/cgroup/beap-target --socks5-addr 127.0.0.1:1091
+```
+
+beap 开始监听后，以普通用户执行以下命令。启动 shell 通过 `sudo` 将自身加入 cgroup，然后执行应用：
+
+```sh
+sh -c '
+  printf "%s\n" "$$" | sudo tee /sys/fs/cgroup/beap-target/cgroup.procs >/dev/null || exit 1
+  exec agy "$@"
+' agy
+```
+
+应用参数可追加到最后一个 `agy` 后面。用 `cat /proc/<PID>/cgroup` 检查成员关系。
+之后创建的子进程会继承该 cgroup，即使执行其他程序也仍在组内。迁移已运行的进程时，
+它此前创建的子进程仍留在原组。beap 和上游 SOCKS5 服务应留在目标子树外。
+
+如果应用也在 Docker 里运行，在应用容器上设置 `--cgroup-parent`，并让 beap 指向该父 cgroup。
+Docker 使用 systemd 驱动时，可以使用已启动的专用 slice，例如 `beaptarget.slice`，
+对应 beap 路径 `/sys/fs/cgroup/beaptarget.slice`。应用容器也使用 `--network host`，
+以共享转发器的 loopback 接口。
 
 ### 可选 UDP DNS 重定向
 
@@ -111,7 +149,7 @@ docker rm -f beap 2>/dev/null || true; docker run --pull=always -d \
 sudo beap --program agy --socks5-addr 127.0.0.1:1091 --dns-addr 127.0.0.1:1053
 ```
 
-启用后，匹配 `--program` 的进程发往 IPv4 UDP/53 的请求（包括 loopback
+启用后，选中的进程发往 IPv4 UDP/53 的请求（包括 loopback
 地址）会重定向到指定服务，同时恢复应用看到的响应来源和 `getpeername()`
 结果。支持 UDP `connect()` 和 `sendto()` / `sendmsg()`；代理自身不被重定向。
 目标必须是提供 UDP DNS 的 IPv4 地址和非零端口，不接受域名或 IPv6。
@@ -144,7 +182,7 @@ socket 向其他 DNS 地址发送请求，这些请求保持直连，以避免�
 被错误归属。原本就发往指定服务的请求保持直连；不要在同一 socket 中混合
 查询指定服务和被重定向的服务，否则仅凭地址 hook 无法区分它们的响应。
 
-如果应用通过 IPC 委托独立 resolver 进程解析，`--program` 必须匹配实际发送
+如果应用通过 IPC 委托独立 resolver 进程解析，配置的选择范围必须包含实际发送
 UDP 请求的进程。该功能不会接管 IPv6 DNS、DoH 或 DoT。
 
 ### 示例：Antigravity CLI
@@ -183,6 +221,7 @@ docker rm -f beap 2>/dev/null || true; docker run --pull=always -d \
 -socks5-addr 192.168.110.32:1091
                                SOCKS5 代理地址
 -program agy                  需要代理的进程名；代理多个程序时重复传入
+-cgroup /sys/fs/cgroup/beap-target  代理指定 cgroup v2 子树；与 -program 互斥
 -dns-addr 127.0.0.1:1053       可选的 IPv4 UDP DNS 重定向地址；默认禁用
 -dns-log                      记录 UDP DNS 查询和响应；默认关闭，需配置 -dns-addr
 -f                            预留给未来的配置文件功能
@@ -192,8 +231,8 @@ docker rm -f beap 2>/dev/null || true; docker run --pull=always -d \
 ## 工作原理
 
 1. `beap` 加载嵌入的 `hook/kern/tproxy.o` eBPF object。
-2. 它将透明代理端口、自身进程 ID 和允许代理的进程名写入 eBPF map。
-3. 它把 eBPF 程序附加到 `/sys/fs/cgroup`。
+2. 它将透明代理端口、自身进程 ID 和进程选择配置写入 eBPF map。
+3. 流量 hook 附加到根 cgroup 或指定子树。转发器使用的 `getsockopt` hook 始终附加到根 cgroup。
 4. 对于匹配的 IPv4 TCP 连接，eBPF 会保存原始目标地址，并把 connect 目标改写为 `127.0.0.1:<tproxy-port>`。
 5. Go 转发器接收本地连接，通过 `SO_ORIGINAL_DST` 获取原始目标地址，发起 SOCKS5 `CONNECT`，然后在两个连接之间复制数据。
 
@@ -202,7 +241,6 @@ docker rm -f beap 2>/dev/null || true; docker run --pull=always -d \
 - 通用代理仅支持 IPv4 TCP；尚未实现通用 UDP 和 IPv6 重定向。
 - 可选 DNS 重定向仅支持 IPv4 UDP/53；DNS TCP 流量仍走现有 TCP 代理逻辑。
 - 尚未实现 SOCKS5 用户名/密码认证。
-- 进程选择基于命令名，不基于 PID 或 cgroup 成员关系。
 - 已存在的连接不会受影响；只有新的 `connect(2)` 调用可以被重定向。
 
 ## License
