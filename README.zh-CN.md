@@ -66,18 +66,16 @@ sudo go run .
 
 `beap` 必须以 root 身份运行，因为它需要加载并附加 eBPF 程序，还需要打开透明代理监听端口。
 
-以 root 身份启动 `beap`：
+每个 beap 实例选择以下一种模式。两种模式都可以直接在宿主机上运行，也可以使用
+`ghcr.io/webfrogs/beap:latest` 镜像在 Docker 中运行。
+
+### 进程名模式（`--program`）
+
+已知哪些程序会发起连接时，使用此模式。beap 会匹配系统中所有同名进程。
+名称不同的子进程需要单独添加一个 `--program` 参数。
 
 ```sh
-sudo ./build/beap_linux_amd64
-```
-
-### 使用 Docker 运行
-
-已发布的镜像地址：
-
-```text
-ghcr.io/webfrogs/beap:latest
+sudo ./build/beap_linux_amd64 --program agy --program curl
 ```
 
 运行时需要使用 host 网络、挂载 host cgroup，并提供 eBPF 所需权限：
@@ -102,39 +100,71 @@ docker rm -f beap 2>/dev/null || true; docker run --pull=always -d \
 
 然后启动命令名与 `--program` 匹配的进程。该进程新建的 IPv4 TCP 连接会通过配置的 SOCKS5 代理转发。
 
-### 代理应用及其子进程
+### Cgroup 模式（`--cgroup`）
 
-在 Linux 宿主机上创建专用 cgroup v2 子树，然后启动 beap：
+需要代理某个应用及其后代进程时，使用此模式。beap 根据进程是否属于指定的
+cgroup v2 子树来选择流量，名称不同的辅助进程也会被覆盖。
+
+#### 1. 创建目标 cgroup
+
+在 Linux 宿主机上执行：
 
 ```sh
 sudo mkdir -p /sys/fs/cgroup/beap-target
-sudo beap --cgroup /sys/fs/cgroup/beap-target --socks5-addr 127.0.0.1:1091
+```
+
+#### 2. 启动 beap
+
+以下两种启动方式任选其一。直接在宿主机上运行：
+
+```sh
+sudo ./build/beap_linux_amd64 --cgroup /sys/fs/cgroup/beap-target --socks5-addr 127.0.0.1:1091
 ```
 
 `--cgroup` 接受 `/sys/fs/cgroup` 下已存在的子树的绝对路径，与 `--program` 互斥。
 
-如果用 Docker 运行 beap，可用支持 `--cgroup` 的源码构建镜像，并用下面的命令启动：
+在 Docker 中运行 beap：
 
 ```sh
-docker build -t beap:local .
-docker run -d --name beap \
+docker run --pull=always -d --name beap \
   --privileged --network host --pid host --cgroupns host \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
-  beap:local --cgroup /sys/fs/cgroup/beap-target --socks5-addr 127.0.0.1:1091
+  ghcr.io/webfrogs/beap:latest --cgroup /sys/fs/cgroup/beap-target --socks5-addr 127.0.0.1:1091
 ```
 
-beap 开始监听后，以普通用户执行以下命令。启动 shell 通过 `sudo` 将自身加入 cgroup，然后执行应用：
+#### 3. 在目标 cgroup 中启动 `agy`
+
+等 beap 开始监听后，在宿主机上打开另一个终端，以普通用户执行：
 
 ```sh
 sh -c '
   printf "%s\n" "$$" | sudo tee /sys/fs/cgroup/beap-target/cgroup.procs >/dev/null || exit 1
+  printf "agy PID: %s\n" "$$" >&2
   exec agy "$@"
 ' agy
 ```
 
-应用参数可追加到最后一个 `agy` 后面。用 `cat /proc/<PID>/cgroup` 检查成员关系。
-之后创建的子进程会继承该 cgroup，即使执行其他程序也仍在组内。迁移已运行的进程时，
-它此前创建的子进程仍留在原组。beap 和上游 SOCKS5 服务应留在目标子树外。
+启动 shell 通过 `sudo` 将自己的 PID 写入 `cgroup.procs`，加入 `beap-target`。
+随后 `exec` 以你的普通用户身份启动 `agy`，沿用同一个 PID。
+运行其他程序时，替换两处 `agy`，并把参数追加在最后一个程序名后面。
+
+#### 4. 确认归组
+
+在 `agy` 运行期间，另开一个终端执行以下命令，把 `12345` 替换为启动时打印的 PID：
+
+```sh
+cat /proc/12345/cgroup
+```
+
+输出应包含 `0::/beap-target`。此后创建的子进程会继承该 cgroup，即使运行其他可执行文件也仍在组内。
+迁移已运行的进程时，它此前创建的子进程仍留在原组。beap 和上游 SOCKS5 服务应留在目标子树外。
+
+运行桌面应用时，先完全退出已有实例，包括托盘和后台进程。然后在桌面会话的终端里，
+用上面的脚本直接启动应用的可执行文件。`gtk-launch` 等启动器可能通过 D-Bus
+另行启动应用，单实例应用也可能把请求交给已经运行的实例。这两种情况下，脚本打印的 PID
+只对应被脚本直接启动的进程。请用 `/proc/<PID>/cgroup` 检查实际发起连接的进程，
+包括独立的网络辅助进程。如果该进程由桌面服务启动，需要在该服务的启动配置中指定目标
+cgroup，或让 beap 指向该服务实际使用的专用 cgroup。
 
 如果应用也在 Docker 里运行，在应用容器上设置 `--cgroup-parent`，并让 beap 指向该父 cgroup。
 Docker 使用 systemd 驱动时，可以使用已启动的专用 slice，例如 `beaptarget.slice`，

@@ -74,18 +74,17 @@ sudo go run .
 `beap` must run as root because it loads and attaches eBPF programs and opens a
 transparent proxy listener.
 
-Start `beap` as root:
+Choose one of two modes per beap instance. Both can run directly on the host or
+in Docker using `ghcr.io/webfrogs/beap:latest`.
+
+### Program mode (`--program`)
+
+Use this mode when you know the names of the programs that open connections.
+Matching names are selected system-wide. A child process with a different name
+needs its own `--program` entry.
 
 ```sh
-sudo ./build/beap_linux_amd64
-```
-
-### Run with Docker
-
-The published image is:
-
-```text
-ghcr.io/webfrogs/beap:latest
+sudo ./build/beap_linux_amd64 --program agy --program curl
 ```
 
 Run it with host networking, host cgroup access, and enough privileges for eBPF:
@@ -111,44 +110,81 @@ In command-name mode, use `--program` once for each command name to proxy.
 Then start a process whose command name matches `--program`. New IPv4 TCP
 connections from that process will be routed through the configured SOCKS5 proxy.
 
-### Proxy a process and its children
+### Cgroup mode (`--cgroup`)
 
-Create a dedicated cgroup v2 subtree on the Linux host and start beap:
+Use this mode to proxy an application and its descendants, including helpers
+with different names. Selection follows membership in the chosen cgroup v2
+subtree.
+
+#### 1. Create the target cgroup
+
+On the Linux host:
 
 ```sh
 sudo mkdir -p /sys/fs/cgroup/beap-target
-sudo beap --cgroup /sys/fs/cgroup/beap-target --socks5-addr 127.0.0.1:1091
+```
+
+#### 2. Start beap
+
+Run one of the following commands. To start beap directly on the host:
+
+```sh
+sudo ./build/beap_linux_amd64 --cgroup /sys/fs/cgroup/beap-target --socks5-addr 127.0.0.1:1091
 ```
 
 `--cgroup` takes the absolute path to an existing subtree under
 `/sys/fs/cgroup` and is mutually exclusive with `--program`.
 
-For Docker, use an image built from source with `--cgroup` support. Run this
-instead of the native beap command:
+To run beap in Docker:
 
 ```sh
-docker build -t beap:local .
-docker run -d --name beap \
+docker run --pull=always -d --name beap \
   --privileged --network host --pid host --cgroupns host \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
-  beap:local --cgroup /sys/fs/cgroup/beap-target --socks5-addr 127.0.0.1:1091
+  ghcr.io/webfrogs/beap:latest --cgroup /sys/fs/cgroup/beap-target --socks5-addr 127.0.0.1:1091
 ```
 
-Once beap is listening, launch the application as your regular user. The shell
-uses `sudo` to move itself into the cgroup before executing the application:
+#### 3. Launch `agy` inside the target cgroup
+
+Once beap is listening, open another terminal on the host and run this as your
+regular user:
 
 ```sh
 sh -c '
   printf "%s\n" "$$" | sudo tee /sys/fs/cgroup/beap-target/cgroup.procs >/dev/null || exit 1
+  printf "agy PID: %s\n" "$$" >&2
   exec agy "$@"
 ' agy
 ```
 
-Append application arguments after the final `agy`. Check the process membership
-with `cat /proc/<PID>/cgroup`. New children inherit the cgroup, including when
-they execute a different binary. Moving a running process leaves its existing
-children in their current groups. Keep beap and the upstream SOCKS5 service
-outside the target subtree.
+Writing the launch shell's PID to `cgroup.procs` moves it into `beap-target`.
+`exec` then starts `agy` with that same PID and your regular user privileges.
+For another program, replace both occurrences of `agy` and append any arguments
+after the final program name.
+
+#### 4. Verify cgroup membership
+
+While `agy` is running, open another terminal and substitute the printed PID
+for `12345`:
+
+```sh
+cat /proc/12345/cgroup
+```
+
+The output should include `0::/beap-target`. New child processes inherit the
+cgroup even when they run a different executable. Moving a running process
+leaves its existing children in their current groups. Keep beap and the
+upstream SOCKS5 service outside the target subtree.
+
+For desktop apps, fully exit the existing instance, including any tray or
+background process. Run the app's executable directly through the wrapper above
+from a terminal in your desktop session. A launcher such as `gtk-launch` can
+ask D-Bus to start the app separately, and a single-instance app can hand off
+to an existing process. In either case, the printed PID alone does not verify
+where the app runs. Check `/proc/<PID>/cgroup` for the process that opens the
+connections, including any separate network helper. If it is started by a
+desktop service, configure that service's launch to use the target cgroup, or
+point beap at the dedicated cgroup the service uses.
 
 If the workload also runs in Docker, set `--cgroup-parent` on the workload
 container and point beap at that parent cgroup. For Docker's systemd cgroup
