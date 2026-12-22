@@ -21,7 +21,7 @@
 
 ```text
 透明代理端口:      2089
-SOCKS5 代理:       127.0.0.1:1091
+SOCKS5 代理:       127.0.0.1:1092
 ```
 
 可以用一个或多个 `--program` 按名称选择进程，也可以用 `--cgroup` 选择一个 cgroup v2 子树。进程名会和 `task comm`
@@ -89,12 +89,12 @@ docker rm -f beap 2>/dev/null || true; docker run --pull=always -d \
   --pid host \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
   ghcr.io/webfrogs/beap:latest \
-    --socks5-addr 127.0.0.1:1091 \
+    --socks5-addr 127.0.0.1:1092 \
     --program agy \
     --program curl
 ```
 
-使用 `--network host` 时，`127.0.0.1:1091` 指的是 host 上监听的 SOCKS5
+使用 `--network host` 时，`127.0.0.1:1092` 指的是 host 上监听的 SOCKS5
 代理。如果你的代理监听在其他地址，请修改 `--socks5-addr`。
 按名称选择时，每个需要代理的命令名传入一次 `--program`。
 
@@ -118,7 +118,7 @@ sudo mkdir -p /sys/fs/cgroup/beap-target
 以下两种启动方式任选其一。直接在宿主机上运行：
 
 ```sh
-sudo ./build/beap_linux_amd64 --cgroup /sys/fs/cgroup/beap-target --socks5-addr 127.0.0.1:1091
+sudo ./build/beap_linux_amd64 --cgroup /sys/fs/cgroup/beap-target --socks5-addr 127.0.0.1:1092
 ```
 
 `--cgroup` 接受 `/sys/fs/cgroup` 下已存在的子树的绝对路径，与 `--program` 互斥。
@@ -129,7 +129,7 @@ sudo ./build/beap_linux_amd64 --cgroup /sys/fs/cgroup/beap-target --socks5-addr 
 docker run --pull=always -d --name beap \
   --privileged --network host --pid host --cgroupns host \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
-  ghcr.io/webfrogs/beap:latest --cgroup /sys/fs/cgroup/beap-target --socks5-addr 127.0.0.1:1091
+  ghcr.io/webfrogs/beap:latest --cgroup /sys/fs/cgroup/beap-target --socks5-addr 127.0.0.1:1092
 ```
 
 #### 3. 在目标 cgroup 中启动 `agy`
@@ -176,7 +176,7 @@ Docker 使用 systemd 驱动时，可以使用已启动的专用 slice，例如 
 通过 `--dns-addr IPv4:端口` 指定 UDP DNS 服务：
 
 ```sh
-sudo beap --program agy --socks5-addr 127.0.0.1:1091 --dns-addr 127.0.0.1:1053
+sudo beap --program agy --socks5-addr 127.0.0.1:1092 --dns-addr 127.0.0.1:1053
 ```
 
 启用后，选中的进程发往 IPv4 UDP/53 的请求（包括 loopback
@@ -217,10 +217,10 @@ UDP 请求的进程。该功能不会接管 IPv6 DNS、DoH 或 DoT。
 
 ### 示例：Antigravity CLI
 
-有些 CLI 工具无法通过环境变量代理自己的流量。例如，Antigravity CLI 的流量由名为 `agy` 的进程发起，以 root 身份运行 `beap`，并把 `agy` 的 TCP 流量转发到本地 `1091` 端口上的 SOCKS5 代理。使用 `--program agy` 代理 Antigravity CLI 进程：
+有些 CLI 工具无法通过环境变量代理自己的流量。例如，Antigravity CLI 的流量由名为 `agy` 的进程发起，以 root 身份运行 `beap`，并把 `agy` 的 TCP 流量转发到本地 `1092` 端口上的 SOCKS5 代理。使用 `--program agy` 代理 Antigravity CLI 进程：
 
 ```sh
-sudo beap --socks5-addr 127.0.0.1:1091 --program agy
+sudo beap --socks5-addr 127.0.0.1:1092 --program agy
 ```
 
 也可以使用 Docker 运行同样的 Antigravity 代理配置：
@@ -234,7 +234,7 @@ docker rm -f beap 2>/dev/null || true; docker run --pull=always -d \
   --pid host \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
   ghcr.io/webfrogs/beap:latest \
-    --socks5-addr 127.0.0.1:1091 \
+    --socks5-addr 127.0.0.1:1092 \
     --program agy
 ```
 

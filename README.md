@@ -26,7 +26,7 @@ Default values:
 
 ```text
 transparent proxy port: 2089
-SOCKS5 proxy:           127.0.0.1:1091
+SOCKS5 proxy:           127.0.0.1:1092
 ```
 
 Select traffic with either one or more `--program` flags or a single `--cgroup`
@@ -98,12 +98,12 @@ docker rm -f beap 2>/dev/null || true; docker run --pull=always -d \
   --pid host \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
   ghcr.io/webfrogs/beap:latest \
-    --socks5-addr 127.0.0.1:1091 \
+    --socks5-addr 127.0.0.1:1092 \
     --program agy \
     --program curl
 ```
 
-With `--network host`, `127.0.0.1:1091` refers to a SOCKS5 proxy listening on
+With `--network host`, `127.0.0.1:1092` refers to a SOCKS5 proxy listening on
 the host. Change `--socks5-addr` if your proxy listens on another address.
 In command-name mode, use `--program` once for each command name to proxy.
 
@@ -129,7 +129,7 @@ sudo mkdir -p /sys/fs/cgroup/beap-target
 Run one of the following commands. To start beap directly on the host:
 
 ```sh
-sudo ./build/beap_linux_amd64 --cgroup /sys/fs/cgroup/beap-target --socks5-addr 127.0.0.1:1091
+sudo ./build/beap_linux_amd64 --cgroup /sys/fs/cgroup/beap-target --socks5-addr 127.0.0.1:1092
 ```
 
 `--cgroup` takes the absolute path to an existing subtree under
@@ -141,7 +141,7 @@ To run beap in Docker:
 docker run --pull=always -d --name beap \
   --privileged --network host --pid host --cgroupns host \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
-  ghcr.io/webfrogs/beap:latest --cgroup /sys/fs/cgroup/beap-target --socks5-addr 127.0.0.1:1091
+  ghcr.io/webfrogs/beap:latest --cgroup /sys/fs/cgroup/beap-target --socks5-addr 127.0.0.1:1092
 ```
 
 #### 3. Launch `agy` inside the target cgroup
@@ -197,7 +197,7 @@ container so it shares the relay's loopback interface.
 Use `--dns-addr IPv4:port` to specify a UDP DNS service:
 
 ```sh
-sudo beap --program agy --socks5-addr 127.0.0.1:1091 --dns-addr 127.0.0.1:1053
+sudo beap --program agy --socks5-addr 127.0.0.1:1092 --dns-addr 127.0.0.1:1053
 ```
 
 When enabled, IPv4 UDP/53 requests from selected processes, including
@@ -248,11 +248,11 @@ requests. IPv6 DNS, DoH and DoT are not handled.
 Some CLI tools cannot route their own traffic through a proxy with environment
 variables. For example, if Antigravity CLI traffic is created by a process named
 `agy`, run `beap` as root and forward `agy` TCP traffic to a local SOCKS5 proxy
-listening on port `1091`. Use `--program agy` to proxy the Antigravity CLI
+listening on port `1092`. Use `--program agy` to proxy the Antigravity CLI
 process:
 
 ```sh
-sudo beap --socks5-addr 127.0.0.1:1091 --program agy
+sudo beap --socks5-addr 127.0.0.1:1092 --program agy
 ```
 
 Or run the same Antigravity proxy setup with Docker:
@@ -266,7 +266,7 @@ docker rm -f beap 2>/dev/null || true; docker run --pull=always -d \
   --pid host \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
   ghcr.io/webfrogs/beap:latest \
-    --socks5-addr 127.0.0.1:1091 \
+    --socks5-addr 127.0.0.1:1092 \
     --program agy
 ```
 
